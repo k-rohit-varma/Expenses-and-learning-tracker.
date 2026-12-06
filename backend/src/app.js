@@ -9,7 +9,7 @@ import mongoose from "mongoose";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
-import { Expense, LearningSession, User, DailyReview, WeeklyBudget, CategoryBudget, MonthlyCategoryBudget, LearningSubject, Note, FitnessExercise, Workout, RunningSession, Schedule } from "./models.js";
+import { Expense, LearningSession, User, DailyReview, WeeklyBudget, CategoryBudget, MonthlyCategoryBudget, LearningSubject, Note, FitnessExercise, Workout, RunningSession, Schedule, Task } from "./models.js";
 import { asyncRoute, bounds, expenseInput, learningInput, localDay } from "./util.js";
 import { addCalendarDays, budgetInput, mondayOf, weeklyBudgetReport, weekStartSchema, monthKeySchema, nextMonthKey, previousMonthKey, monthlyCategoryBudgetReport } from "./budget.js";
 import { fitnessRouter } from "./fitness.js";
@@ -219,6 +219,87 @@ app.use("/api", (req, res, next) => {
 });
 app.use("/api/fitness", fitnessRouter);
 app.use("/api/schedules", scheduleRouter);
+const taskItemInput = zod.object({ text: zod.string().trim().min(1).max(240), done: zod.boolean().optional().default(false), _id: zod.string().regex(/^[a-f\d]{24}$/i).optional() }).strict();
+const taskInput = zod.object({
+  title: zod.string().trim().min(1).max(160),
+  description: zod.string().max(4000).optional().default(""),
+  status: zod.enum(["todo", "in_progress", "done"]).optional().default("todo"),
+  priority: zod.enum(["low", "normal", "high"]).optional().default("normal"),
+  color: zod.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default("#637ee8"),
+  dueDate: zod.string().regex(/^$|^\d{4}-\d{2}-\d{2}$/).optional().default(""),
+  tags: zod.array(zod.string().trim().min(1).max(30)).max(12).optional().default([]),
+  checklist: zod.array(taskItemInput).max(100).optional().default([]),
+}).strict();
+const taskPatchInput = taskInput.partial().strict();
+const taskUpdateInput = zod.object({ text: zod.string().trim().min(1).max(1000) }).strict();
+const findActiveTaskSubject = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.subjectId)) {
+    res.status(404).json({ error: "Learning subject not found." });
+    return null;
+  }
+  const subject = await LearningSubject.findOne({ _id: req.params.subjectId, userId: userId(req), archived: false }).select("_id").lean();
+  if (!subject) res.status(404).json({ error: "Learning subject not found." });
+  return subject;
+};
+app.get("/api/learning/subjects/:subjectId/tasks", asyncRoute(async (req, res) => {
+  const subject = await findActiveTaskSubject(req, res);
+  if (!subject) return;
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+  const query = { userId: userId(req), subjectId: subject._id };
+  if (["todo", "in_progress", "done"].includes(req.query.status)) query.status = req.query.status;
+  if (["low", "normal", "high"].includes(req.query.priority)) query.priority = req.query.priority;
+  if (req.query.search) {
+    const term = String(req.query.search).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.$or = [{ title: new RegExp(term, "i") }, { description: new RegExp(term, "i") }, { tags: new RegExp(term, "i") }];
+  }
+  const [items, total, counts] = await Promise.all([
+    Task.find(query).sort({ status: 1, dueDate: 1, priority: -1, updatedAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Task.countDocuments(query),
+    Task.aggregate([{ $match: { userId: userId(req), subjectId: subject._id } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+  ]);
+  res.json({ items, pagination: { page, limit, total, pages: Math.ceil(total / limit) }, counts: Object.fromEntries(counts.map((x) => [x._id, x.count])) });
+}));
+app.post("/api/learning/subjects/:subjectId/tasks", asyncRoute(async (req, res) => {
+  const subject = await findActiveTaskSubject(req, res);
+  if (!subject) return;
+  const parsed = taskInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Enter valid task details." });
+  const data = parsed.data;
+  const task = await Task.create({ ...data, userId: userId(req), subjectId: subject._id, completedAt: data.status === "done" ? new Date() : null });
+  res.status(201).json({ task });
+}));
+app.patch("/api/learning/subjects/:subjectId/tasks/:id", asyncRoute(async (req, res) => {
+  const subject = await findActiveTaskSubject(req, res);
+  if (!subject) return;
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: "Task not found." });
+  const parsed = taskPatchInput.safeParse(req.body);
+  if (!parsed.success || !Object.keys(parsed.data || {}).length) return res.status(400).json({ error: parsed.error?.issues[0]?.message || "Enter valid task changes." });
+  const update = { ...parsed.data };
+  if (update.status === "done") update.completedAt = new Date();
+  else if (update.status) update.completedAt = null;
+  const task = await Task.findOneAndUpdate({ _id: req.params.id, userId: userId(req), subjectId: subject._id }, { $set: update }, { new: true, runValidators: true });
+  if (!task) return res.status(404).json({ error: "Task not found." });
+  res.json({ task });
+}));
+app.post("/api/learning/subjects/:subjectId/tasks/:id/updates", asyncRoute(async (req, res) => {
+  const subject = await findActiveTaskSubject(req, res);
+  if (!subject) return;
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: "Task not found." });
+  const parsed = taskUpdateInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Enter an update." });
+  const task = await Task.findOneAndUpdate({ _id: req.params.id, userId: userId(req), subjectId: subject._id }, { $push: { updates: { $each: [{ ...parsed.data, author: req.user.username }], $slice: -100 } } }, { new: true });
+  if (!task) return res.status(404).json({ error: "Task not found." });
+  res.json({ task });
+}));
+app.delete("/api/learning/subjects/:subjectId/tasks/:id", asyncRoute(async (req, res) => {
+  const subject = await findActiveTaskSubject(req, res);
+  if (!subject) return;
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: "Task not found." });
+  const task = await Task.findOneAndDelete({ _id: req.params.id, userId: userId(req), subjectId: subject._id });
+  if (!task) return res.status(404).json({ error: "Task not found." });
+  res.json({ ok: true });
+}));
 const subjectStatsFor = (sessions, subjectId) => {
   const matching = sessions.filter((session) => String(session.subjectId) === String(subjectId));
   const now = localDay(new Date());
@@ -413,6 +494,7 @@ app.delete("/api/learning/subjects/:id", asyncRoute(async (req, res) => {
   if (!subject) return res.status(404).json({ error: "Learning subject not found." });
   await Promise.all([
     Note.deleteMany({ userId: userId(req), subjectId: subject._id }),
+    Task.deleteMany({ userId: userId(req), subjectId: subject._id }),
     // Clear the legacy text too: startup migration uses subjectId:null to find
     // old sessions and would otherwise recreate this deleted subject by name.
     LearningSession.updateMany(
