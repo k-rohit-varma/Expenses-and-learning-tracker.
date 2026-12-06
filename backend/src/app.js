@@ -230,7 +230,19 @@ const taskInput = zod.object({
   tags: zod.array(zod.string().trim().min(1).max(30)).max(12).optional().default([]),
   checklist: zod.array(taskItemInput).max(100).optional().default([]),
 }).strict();
-const taskPatchInput = taskInput.partial().strict();
+// PATCH fields must stay absent when the caller omits them. In particular,
+// inheriting taskInput's checklist default here can turn an unrelated edit
+// into `checklist: []` and erase every checklist item.
+const taskPatchInput = zod.object({
+  title: zod.string().trim().min(1).max(160).optional(),
+  description: zod.string().max(4000).optional(),
+  status: zod.enum(["todo", "in_progress", "done"]).optional(),
+  priority: zod.enum(["low", "normal", "high"]).optional(),
+  color: zod.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  dueDate: zod.string().regex(/^$|^\d{4}-\d{2}-\d{2}$/).optional(),
+  tags: zod.array(zod.string().trim().min(1).max(30)).max(12).optional(),
+  checklist: zod.array(taskItemInput).max(100).optional(),
+}).strict();
 const taskUpdateInput = zod.object({ text: zod.string().trim().min(1).max(1000) }).strict();
 const findActiveTaskSubject = async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.subjectId)) {
