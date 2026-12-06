@@ -211,3 +211,28 @@ export const FitnessExercise = mongoose.models.FitnessExercise || model("Fitness
 export const Workout = mongoose.models.Workout || model("Workout", workoutSchema);
 export const RunningSession = mongoose.models.RunningSession || model("RunningSession", runningSessionSchema);
 export const Schedule = mongoose.models.Schedule || model("Schedule", scheduleSchema);
+const taskChecklistSchema = new Schema({
+  text: { type: String, required: true, trim: true, maxlength: 240 },
+  done: { type: Boolean, default: false },
+}, { _id: true });
+const taskUpdateSchema = new Schema({
+  text: { type: String, required: true, trim: true, maxlength: 1000 },
+  author: { type: String, required: true, maxlength: 100 },
+  createdAt: { type: Date, default: Date.now },
+}, { _id: true });
+const taskSchema = new Schema({
+  ...base,
+  subjectId: { type: Schema.Types.ObjectId, ref: "LearningSubject", required: true, index: true },
+  title: { type: String, required: true, trim: true, maxlength: 160 },
+  description: { type: String, maxlength: 4000, default: "" },
+  status: { type: String, enum: ["todo", "in_progress", "done"], default: "todo", index: true },
+  priority: { type: String, enum: ["low", "normal", "high"], default: "normal", index: true },
+  color: { type: String, match: /^#[0-9a-fA-F]{6}$/, default: "#637ee8" },
+  dueDate: { type: String, default: "", match: /^$|^\\d{4}-\\d{2}-\\d{2}$/ },
+  tags: { type: [String], default: [] },
+  checklist: { type: [taskChecklistSchema], default: [] },
+  updates: { type: [taskUpdateSchema], default: [] },
+  completedAt: { type: Date, default: null },
+}, { timestamps: true });
+taskSchema.index({ userId: 1, subjectId: 1, status: 1, dueDate: 1, updatedAt: -1 });
+export const Task = mongoose.models.Task || model("Task", taskSchema);

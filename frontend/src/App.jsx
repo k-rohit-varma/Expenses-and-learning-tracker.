@@ -65,6 +65,7 @@ import {
 } from "recharts";
 import { api, download, qs } from "./api.js";
 import Schedule from "./Schedule.jsx";
+import TaskList from "./TaskList.jsx";
 import PageSizeSelect from "./PageSizeSelect.jsx";
 import "./sidebar.css";
 
@@ -5768,8 +5769,19 @@ function LearningSubjectPage({ onToast, settings }) {
         >
           Notes
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "tasks"}
+          className={activeTab === "tasks" ? "active" : ""}
+          onClick={() => setActiveTab("tasks")}
+        >
+          Tasks
+        </button>
       </div>
-      {activeTab === "notes" ? (
+      {activeTab === "tasks" ? (
+        <TaskList subjectId={subject._id} onToast={onToast} />
+      ) : activeTab === "notes" ? (
         <SubjectNotes subject={subject} onToast={onToast} />
       ) : (
         <>
