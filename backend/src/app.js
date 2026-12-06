@@ -413,7 +413,12 @@ app.delete("/api/learning/subjects/:id", asyncRoute(async (req, res) => {
   if (!subject) return res.status(404).json({ error: "Learning subject not found." });
   await Promise.all([
     Note.deleteMany({ userId: userId(req), subjectId: subject._id }),
-    LearningSession.updateMany({ userId: userId(req), subjectId: subject._id }, { $set: { subjectId: null } }),
+    // Clear the legacy text too: startup migration uses subjectId:null to find
+    // old sessions and would otherwise recreate this deleted subject by name.
+    LearningSession.updateMany(
+      { userId: userId(req), subjectId: subject._id },
+      { $set: { subjectId: null, subject: "" } },
+    ),
   ]);
   res.json({ ok: true });
 }));

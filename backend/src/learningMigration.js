@@ -15,13 +15,14 @@ async function findOrCreateSubject(userId, name) {
 }
 
 export async function migrateLegacyLearningSubjects() {
-  const userIds = await LearningSession.distinct("userId", { subjectId: null });
+  const legacyFilter = { subjectId: null, subject: { $nin: [null, ""] } };
+  const userIds = await LearningSession.distinct("userId", legacyFilter);
   for (const userId of userIds) {
-    const names = await LearningSession.distinct("subject", { userId, subjectId: null });
+    const names = await LearningSession.distinct("subject", { ...legacyFilter, userId });
     for (const originalName of names) {
       const subject = await findOrCreateSubject(userId, originalName);
       await LearningSession.updateMany(
-        { userId, subjectId: null, subject: originalName },
+        { userId, ...legacyFilter, subject: originalName },
         { $set: { subjectId: subject._id, subject: subject.name } },
       );
     }
